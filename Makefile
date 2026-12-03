@@ -7,6 +7,18 @@ generate:
 		-config oapi-codegen.yaml \
 		-o internal/generated/api.gen.go \
 		contracts/openapi/trip-service.openapi.yaml
+	protoc \
+		-I contracts/proto \
+		--plugin=protoc-gen-go="$$(go tool -n protoc-gen-go)" \
+		--plugin=protoc-gen-go-grpc="$$(go tool -n protoc-gen-go-grpc)" \
+		--go_out=internal/generated \
+		--go_opt=paths=source_relative \
+		--go_opt=Mpush/v1/push.proto=github.com/exf1kzz/go-labs-avito/internal/generated/push/v1 \
+		--go-grpc_out=internal/generated \
+		--go-grpc_opt=paths=source_relative \
+		--go-grpc_opt=Mpush/v1/push.proto=github.com/exf1kzz/go-labs-avito/internal/generated/push/v1 \
+		contracts/proto/trip/v1/trip_service.proto \
+		contracts/proto/push/v1/push.proto
 	go generate ./internal/usecase/trip/... ./internal/http/trip/... ./internal/gateway/... ./internal/worker/...
 
 run:
