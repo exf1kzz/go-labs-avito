@@ -85,6 +85,16 @@ func TestCreateTripUsecaseErrors(t *testing.T) {
 			err:  errors.New("database unavailable"),
 			code: codes.Internal,
 		},
+		{
+			name: "not found",
+			err:  domaintrip.ErrTripNotFound,
+			code: codes.NotFound,
+		},
+		{
+			name: "completed",
+			err:  domaintrip.ErrTripCompleted,
+			code: codes.FailedPrecondition,
+		},
 	}
 
 	for _, tt := range tests {

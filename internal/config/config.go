@@ -16,6 +16,10 @@ type HTTPConfig struct {
 	IdleTimeout       time.Duration
 }
 
+type GRPCConfig struct {
+	Address string
+}
+
 type DatabaseConfig struct {
 	URL             string
 	MaxConns        int32
@@ -39,6 +43,7 @@ type PositionsConfig struct {
 
 type Config struct {
 	HTTP            HTTPConfig
+	GRPC            GRPCConfig
 	Database        DatabaseConfig
 	Push            PushConfig
 	Positions       PositionsConfig
@@ -51,6 +56,11 @@ func Load() (Config, error) {
 	var err error
 
 	config.HTTP.Address, err = requiredString("HTTP_ADDR")
+	if err != nil {
+		return Config{}, err
+	}
+
+	config.GRPC.Address, err = requiredString("GRPC_ADDR")
 	if err != nil {
 		return Config{}, err
 	}

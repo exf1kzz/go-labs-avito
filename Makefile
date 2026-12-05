@@ -19,7 +19,7 @@ generate:
 		--go-grpc_opt=Mpush/v1/push.proto=github.com/exf1kzz/go-labs-avito/internal/generated/push/v1 \
 		contracts/proto/trip/v1/trip_service.proto \
 		contracts/proto/push/v1/push.proto
-		go generate ./internal/usecase/trip/... ./internal/http/trip/... ./internal/grpc/... ./internal/gateway/... ./internal/worker/...
+	go generate ./internal/usecase/trip/... ./internal/http/trip/... ./internal/grpc/... ./internal/gateway/... ./internal/worker/... ./internal/infra/telemetry/...
 
 run:
 	set -a; . ./.env.example; . ./.env; set +a; go run ./cmd/service
@@ -59,3 +59,6 @@ migrate-status:
 
 lint:
 	golangci-lint run ./...
+
+fmt:
+	golangci-lint fmt ./...

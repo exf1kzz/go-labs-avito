@@ -17,6 +17,12 @@ import (
 
 	"github.com/exf1kzz/go-labs-avito/internal/config"
 	pushgateway "github.com/exf1kzz/go-labs-avito/internal/gateway/push"
+	transportgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc"
+	creategrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/create"
+	finishgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/finish"
+	getgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/get"
+	positioncreategrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/position/create"
+	positionlistgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/position/list"
 	transport "github.com/exf1kzz/go-labs-avito/internal/http"
 	createhttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/create"
 	finishhttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/finish"
@@ -26,6 +32,7 @@ import (
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres/transaction"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/telemetry"
+	triptelemetry "github.com/exf1kzz/go-labs-avito/internal/infra/telemetry/trip"
 	triprepo "github.com/exf1kzz/go-labs-avito/internal/repository/trip"
 	createuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/create"
 	finishuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/finish"
@@ -47,6 +54,7 @@ type Container struct {
 	scannerCancel  context.CancelFunc
 	scannerDone    chan struct{}
 	scannerTicker  positions.Ticker
+	GRPCServer     *transportgrpc.Server
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
@@ -74,7 +82,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	meterProvider, err := telemetry.NewMeterProvider(ctx)
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -86,7 +94,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	activeRequests, err := meterProvider.Meter("trip-service/http").
 		Int64UpDownCounter("http.server.active_requests", metric.WithUnit("{request}"))
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -100,7 +108,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	tripsCreated, err := tripMeter.Int64Counter("tripgo.trips.created")
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -112,7 +120,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	tripsCompleted, err := tripMeter.Int64Counter("tripgo.trips.completed")
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -124,7 +132,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	positionsSaved, err := tripMeter.Int64Counter("tripgo.positions.saved")
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -136,7 +144,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	staleChecks, err := tripMeter.Int64Counter("tripgo.stale_checks")
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -148,7 +156,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	pool, err := postgres.NewPool(ctx, cfg.Database, tracerProvider, meterProvider)
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -178,7 +186,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	)
 	if err != nil {
 		pool.Close()
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -189,14 +197,49 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	}
 
 	timeout := cfg.Database.QueryTimeout
+	createTrip := triptelemetry.NewObservedCreateTrip(
+		createuc.New(tripRepository, txManager),
+		tripsCreated,
+		logger,
+	)
+
+	getTrip := getuc.New(tripRepository)
+
+	finishTrip := triptelemetry.NewObservedFinishTrip(
+		finishuc.New(tripRepository, txManager),
+		tripsCompleted,
+		logger,
+	)
+
+	createPosition := triptelemetry.NewObservedCreatePosition(
+		positioncreateuc.New(
+			tripRepository,
+			txManager,
+			positionPool,
+			time.Now,
+		),
+		positionsSaved,
+		logger,
+	)
+
+	listPositions := positionlistuc.New(tripRepository)
+
 	tripHandler := transport.NewServer(
 		pool,
-		createhttp.New(createuc.New(tripRepository, txManager), timeout, logger, tripsCreated),
-		gethttp.New(getuc.New(tripRepository), timeout, logger),
-		finishhttp.New(finishuc.New(tripRepository, txManager), timeout, logger, tripsCompleted),
-		positioncreatehttp.New(positioncreateuc.New(tripRepository, txManager, positionPool, time.Now), timeout, logger, positionsSaved),
-		positionlisthttp.New(positionlistuc.New(tripRepository), timeout, logger),
+		createhttp.New(createTrip, timeout, logger),
+		gethttp.New(getTrip, timeout, logger),
+		finishhttp.New(finishTrip, timeout, logger),
+		positioncreatehttp.New(createPosition, timeout, logger),
+		positionlisthttp.New(listPositions, timeout, logger),
 		timeout,
+	)
+
+	grpcService := transportgrpc.NewTripService(
+		creategrpc.New(createTrip, timeout),
+		getgrpc.New(getTrip, timeout),
+		finishgrpc.New(finishTrip, timeout),
+		positioncreategrpc.New(createPosition, timeout),
+		positionlistgrpc.New(listPositions, timeout),
 	)
 
 	scanner := positions.New(
@@ -222,7 +265,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		"interval", cfg.Positions.CheckInterval,
 	)
 
-	return &Container{
+	app := &Container{
 		Handler:        transport.New(tripHandler, logger, tracerProvider, meterProvider, activeRequests),
 		pool:           pool,
 		Logger:         logger,
@@ -234,7 +277,38 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		scannerCancel:  scannerCancel,
 		scannerDone:    scannerDone,
 		scannerTicker:  scannerTicker,
-	}, nil
+	}
+
+	grpcServer, err := transportgrpc.NewServer(
+		grpcService,
+		logger,
+		tracerProvider,
+		meterProvider,
+	)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(fmt.Errorf("create grpc server: %w", err), app.Close(cleanupCtx))
+	}
+
+	app.GRPCServer = grpcServer
+
+	if err := triptelemetry.RegisterActiveTrips(
+		tripMeter,
+		tripRepository,
+		cfg.Database.QueryTimeout,
+		logger,
+	); err != nil {
+		grpcServer.Stop()
+
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(err, app.Close(cleanupCtx))
+	}
+
+	return app, nil
 }
 
 func (c *Container) Close(ctx context.Context) error {
@@ -274,10 +348,12 @@ func (c *Container) Close(ctx context.Context) error {
 	}
 
 	c.pushClient.CloseIdleConnections()
+
+	metricsErr := c.meterProvider.Shutdown(ctx)
 	c.pool.Close()
 
 	return errors.Join(
-		c.meterProvider.Shutdown(ctx),
+		metricsErr,
 		c.tracerProvider.Shutdown(ctx),
 	)
 }

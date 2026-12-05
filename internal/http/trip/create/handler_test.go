@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.uber.org/mock/gomock"
 
 	domaintrip "github.com/exf1kzz/go-labs-avito/internal/domain/trip"
@@ -68,8 +67,6 @@ func TestCreateTrip(t *testing.T) {
 		StartedAt:  startedAt,
 	}
 
-	counter, err := metricnoop.NewMeterProvider().Meter("test").Int64Counter("tripgo.trips.created")
-	require.NoError(t, err)
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 
 	tests := []struct {
@@ -88,7 +85,7 @@ func TestCreateTrip(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *createhttp.Handler {
 				uc := NewMockusecase(ctrl)
 				uc.EXPECT().Execute(gomock.Any(), input).Return(createdTrip, nil)
-				return createhttp.New(uc, time.Second, logger, counter)
+				return createhttp.New(uc, time.Second, logger)
 			},
 			wantStatus:      http.StatusCreated,
 			wantContentType: "application/json",
@@ -100,7 +97,7 @@ func TestCreateTrip(t *testing.T) {
 			in:   `{`,
 			setup: func(ctrl *gomock.Controller) *createhttp.Handler {
 				uc := NewMockusecase(ctrl)
-				return createhttp.New(uc, time.Second, logger, counter)
+				return createhttp.New(uc, time.Second, logger)
 			},
 			wantStatus:      http.StatusBadRequest,
 			wantContentType: contentType,
@@ -112,7 +109,7 @@ func TestCreateTrip(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *createhttp.Handler {
 				uc := NewMockusecase(ctrl)
 				uc.EXPECT().Execute(gomock.Any(), input).Return(domaintrip.Trip{}, domaintrip.ErrDriverBusy)
-				return createhttp.New(uc, time.Second, logger, counter)
+				return createhttp.New(uc, time.Second, logger)
 			},
 			wantStatus:      http.StatusConflict,
 			wantContentType: contentType,
@@ -124,7 +121,7 @@ func TestCreateTrip(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *createhttp.Handler {
 				uc := NewMockusecase(ctrl)
 				uc.EXPECT().Execute(gomock.Any(), input).Return(domaintrip.Trip{}, dbErr)
-				return createhttp.New(uc, time.Second, logger, counter)
+				return createhttp.New(uc, time.Second, logger)
 			},
 			wantStatus:      http.StatusInternalServerError,
 			wantContentType: contentType,

@@ -32,6 +32,6 @@ func From(err error) error {
 			"Driver already has an active trip",
 		)
 	default:
-		return status.Error(codes.Internal, "Internal server error")
+		return &internalError{cause: err}
 	}
 }

@@ -73,6 +73,11 @@ func TestFinishTripUsecaseErrors(t *testing.T) {
 			err:  errors.New("database unavailable"),
 			code: codes.Internal,
 		},
+		{
+			name: "driver busy",
+			err:  domaintrip.ErrDriverBusy,
+			code: codes.AlreadyExists,
+		},
 	}
 
 	for _, tt := range tests {

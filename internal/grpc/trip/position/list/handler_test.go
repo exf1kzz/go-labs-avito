@@ -90,6 +90,16 @@ func TestListPositionsUsecaseErrors(t *testing.T) {
 			err:  errors.New("database unavailable"),
 			code: codes.Internal,
 		},
+		{
+			name: "completed",
+			err:  domaintrip.ErrTripCompleted,
+			code: codes.FailedPrecondition,
+		},
+		{
+			name: "driver busy",
+			err:  domaintrip.ErrDriverBusy,
+			code: codes.AlreadyExists,
+		},
 	}
 
 	for _, tt := range tests {
