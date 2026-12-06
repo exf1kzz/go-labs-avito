@@ -4,19 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"google.golang.org/grpc"
+
 	"github.com/exf1kzz/go-labs-avito/internal/config"
 	"github.com/exf1kzz/go-labs-avito/internal/container"
+	"github.com/exf1kzz/go-labs-avito/internal/infra/telemetry"
 )
 
 func main() {
 	if err := runWithSignal(); err != nil {
-		log.Fatalf("run service: %v", err)
+		telemetry.NewLogger("error").Error("service failed", "error", err)
+		os.Exit(1)
 	}
 }
 
@@ -37,12 +41,28 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
+	httpListener, err := net.Listen("tcp", cfg.HTTP.Address)
+	if err != nil {
+		return fmt.Errorf("listen HTTP: %w", err)
+	}
+	defer func() {
+		_ = httpListener.Close()
+	}()
+
+	grpcListener, err := net.Listen("tcp", cfg.GRPC.Address)
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
+	}
+	defer func() {
+		_ = grpcListener.Close()
+	}()
+
 	app, err := container.New(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("build container: %w", err)
 	}
 
-	server := &http.Server{
+	httpServer := &http.Server{
 		Addr:              cfg.HTTP.Address,
 		Handler:           app.Handler,
 		ReadTimeout:       cfg.HTTP.ReadTimeout,
@@ -51,22 +71,39 @@ func run(ctx context.Context) error {
 		IdleTimeout:       cfg.HTTP.IdleTimeout,
 	}
 
-	app.Logger.Info("HTTP server listening", "address", server.Addr)
+	serverErrors := make(chan error, 2)
 
-	serverErrors := make(chan error, 1)
 	go func() {
-		serverErrors <- server.ListenAndServe()
+		err := httpServer.Serve(httpListener)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		if err != nil {
+			err = fmt.Errorf("serve HTTP: %w", err)
+		}
+		serverErrors <- err
 	}()
 
+	go func() {
+		err := app.GRPCServer.Serve(grpcListener)
+		if errors.Is(err, grpc.ErrServerStopped) {
+			err = nil
+		}
+		if err != nil {
+			err = fmt.Errorf("serve gRPC: %w", err)
+		}
+		serverErrors <- err
+	}()
+
+	app.Logger.Info("HTTP server listening", "address", cfg.HTTP.Address)
+	app.Logger.Info("gRPC server listening", "address", cfg.GRPC.Address)
+
 	var serveErr error
-	serverStopped := false
+	stopped := 0
 
 	select {
-	case err := <-serverErrors:
-		serverStopped = true
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr = fmt.Errorf("serve HTTP: %w", err)
-		}
+	case serveErr = <-serverErrors:
+		stopped++
 	case <-ctx.Done():
 		app.Logger.Info("shutdown signal received")
 	}
@@ -77,31 +114,53 @@ func run(ctx context.Context) error {
 	)
 	defer cancel()
 
-	var shutdownErr error
-	if !serverStopped {
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			app.Logger.Error("graceful HTTP shutdown failed", "error", err)
-			shutdownErr = fmt.Errorf("shutdown HTTP server: %w", err)
+	app.StopConsumer()
 
-			if closeErr := server.Close(); closeErr != nil {
-				shutdownErr = errors.Join(
-					shutdownErr,
-					fmt.Errorf("force close HTTP server: %w", closeErr),
-				)
-			}
-		} else {
-			app.Logger.Info("HTTP server stopped")
-		}
+	grpcStopped := make(chan struct{})
+	go func() {
+		app.GRPCServer.GracefulStop()
+		close(grpcStopped)
+	}()
 
-		if err := <-serverErrors; err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr = errors.Join(serveErr, fmt.Errorf("serve HTTP during shutdown: %w", err))
+	var httpErr error
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		httpErr = errors.Join(fmt.Errorf("shutdown HTTP: %w", err), httpServer.Close())
+	} else {
+		app.Logger.Info("HTTP server stopped")
+	}
+
+	var grpcErr error
+	select {
+	case <-grpcStopped:
+		app.Logger.Info("gRPC server stopped")
+	case <-shutdownCtx.Done():
+		app.GRPCServer.Stop()
+		grpcErr = fmt.Errorf("shutdown gRPC: %w", shutdownCtx.Err())
+	}
+
+	for stopped < 2 && shutdownCtx.Err() == nil {
+		select {
+		case err := <-serverErrors:
+			serveErr = errors.Join(serveErr, err)
+			stopped++
+		case <-shutdownCtx.Done():
 		}
 	}
 
-	closeErr := app.Close(shutdownCtx)
-	if closeErr != nil {
-		app.Logger.Error("close application", "error", closeErr)
+	closeResult := make(chan error, 1)
+	go func() {
+		closeResult <- app.Close(shutdownCtx)
+	}()
+
+	var closeErr error
+	select {
+	case closeErr = <-closeResult:
+	case <-shutdownCtx.Done():
+		closeErr = fmt.Errorf(
+			"shutdown timeout exceeded; forcing exit: %w",
+			shutdownCtx.Err(),
+		)
 	}
 
-	return errors.Join(serveErr, shutdownErr, closeErr)
+	return errors.Join(serveErr, httpErr, grpcErr, closeErr, shutdownCtx.Err())
 }

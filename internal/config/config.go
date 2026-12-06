@@ -16,6 +16,10 @@ type HTTPConfig struct {
 	IdleTimeout       time.Duration
 }
 
+type GRPCConfig struct {
+	Address string
+}
+
 type DatabaseConfig struct {
 	URL             string
 	MaxConns        int32
@@ -26,7 +30,7 @@ type DatabaseConfig struct {
 }
 
 type PushConfig struct {
-	URL            string
+	Address        string
 	RequestTimeout time.Duration
 }
 
@@ -39,9 +43,11 @@ type PositionsConfig struct {
 
 type Config struct {
 	HTTP            HTTPConfig
+	GRPC            GRPCConfig
 	Database        DatabaseConfig
 	Push            PushConfig
 	Positions       PositionsConfig
+	Broker          BrokerConfig
 	LogLevel        string
 	ShutdownTimeout time.Duration
 }
@@ -51,6 +57,11 @@ func Load() (Config, error) {
 	var err error
 
 	config.HTTP.Address, err = requiredString("HTTP_ADDR")
+	if err != nil {
+		return Config{}, err
+	}
+
+	config.GRPC.Address, err = requiredString("GRPC_ADDR")
 	if err != nil {
 		return Config{}, err
 	}
@@ -135,12 +146,17 @@ func Load() (Config, error) {
 		)
 	}
 
-	config.Push.URL, err = requiredString("PUSH_HTTP_URL")
+	config.Push.Address, err = requiredString("PUSH_GRPC_ADDR")
 	if err != nil {
 		return Config{}, err
 	}
 
 	config.Push.RequestTimeout, err = requiredDuration("PUSH_REQUEST_TIMEOUT")
+	if err != nil {
+		return Config{}, err
+	}
+
+	config.Broker, err = loadBrokerConfig()
 	if err != nil {
 		return Config{}, err
 	}
