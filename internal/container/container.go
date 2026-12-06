@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/exf1kzz/go-labs-avito/internal/config"
 	pushgateway "github.com/exf1kzz/go-labs-avito/internal/gateway/push"
+	"github.com/exf1kzz/go-labs-avito/internal/gateway/tripevents"
 	pushv1 "github.com/exf1kzz/go-labs-avito/internal/generated/push/v1"
 	transportgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc"
 	creategrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/create"
@@ -30,6 +32,7 @@ import (
 	gethttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/get"
 	positioncreatehttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/position/create"
 	positionlisthttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/position/list"
+	kafkainfra "github.com/exf1kzz/go-labs-avito/internal/infra/kafka"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres/transaction"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/telemetry"
@@ -56,6 +59,7 @@ type Container struct {
 	scannerDone    chan struct{}
 	scannerTicker  positions.Ticker
 	GRPCServer     *transportgrpc.Server
+	kafkaClient    *kgo.Client
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
@@ -191,6 +195,66 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		cfg.Push.RequestTimeout,
 	)
 
+	eventsPublished, err := tripMeter.Int64Counter("tripgo.events.published")
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create events published counter: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	publishDuration, err := meterProvider.Meter("trip-service/kafka").
+		Float64Histogram("messaging.publish.duration", metric.WithUnit("s"))
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create publish duration histogram: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	kafkaClient, err := kafkainfra.NewProducerClient(
+		cfg.Broker.Brokers,
+		cfg.Broker.RequestTimeout,
+	)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(
+			err,
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	defer func() {
+		if !initialized {
+			kafkaClient.Close()
+		}
+	}()
+
+	producer := kafkainfra.NewProducer(
+		kafkaClient,
+		cfg.Broker.RequestTimeout,
+		tracerProvider.Tracer("trip-service/kafka"),
+		publishDuration,
+	)
+
+	eventPublisher := tripevents.New(
+		producer,
+		cfg.Broker.EventsTopic,
+		eventsPublished,
+		time.Now,
+	)
+
 	pool, err := postgres.NewPool(ctx, cfg.Database, tracerProvider, meterProvider)
 	if err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
@@ -243,7 +307,11 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	getTrip := getuc.New(tripRepository)
 
 	finishTrip := triptelemetry.NewObservedFinishTrip(
-		finishuc.New(tripRepository, txManager),
+		finishuc.WithPublishing(
+			finishuc.New(tripRepository, txManager),
+			eventPublisher,
+			logger,
+		),
 		tripsCompleted,
 		logger,
 	)
@@ -314,6 +382,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		scannerCancel:  scannerCancel,
 		scannerDone:    scannerDone,
 		scannerTicker:  scannerTicker,
+		kafkaClient:    kafkaClient,
 	}
 
 	grpcServer, err := transportgrpc.NewServer(
@@ -385,6 +454,7 @@ func (c *Container) Close(ctx context.Context) error {
 		}
 	}
 
+	c.kafkaClient.Close()
 	pushErr := c.pushConn.Close()
 
 	metricsErr := c.meterProvider.Shutdown(ctx)

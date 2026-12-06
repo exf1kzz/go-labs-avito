@@ -26,3 +26,11 @@ type tripRepository interface {
 type txManager interface {
 	Do(ctx context.Context, fn func(context.Context) error) error
 }
+
+type tripFinisher interface {
+	Execute(context.Context, uuid.UUID) (domaintrip.Trip, error)
+}
+
+type eventPublisher interface {
+	PublishTripCompleted(context.Context, domaintrip.Trip) error
+}

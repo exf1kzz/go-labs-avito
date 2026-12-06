@@ -47,6 +47,7 @@ type Config struct {
 	Database        DatabaseConfig
 	Push            PushConfig
 	Positions       PositionsConfig
+	Broker          BrokerConfig
 	LogLevel        string
 	ShutdownTimeout time.Duration
 }
@@ -151,6 +152,11 @@ func Load() (Config, error) {
 	}
 
 	config.Push.RequestTimeout, err = requiredDuration("PUSH_REQUEST_TIMEOUT")
+	if err != nil {
+		return Config{}, err
+	}
+
+	config.Broker, err = loadBrokerConfig()
 	if err != nil {
 		return Config{}, err
 	}
