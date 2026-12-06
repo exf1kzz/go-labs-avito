@@ -7,6 +7,7 @@ import (
 
 	domaintrip "github.com/exf1kzz/go-labs-avito/internal/domain/trip"
 	"github.com/exf1kzz/go-labs-avito/internal/model"
+	"github.com/exf1kzz/go-labs-avito/internal/usecase/trip/createcommand"
 )
 
 //go:generate go tool mockgen -source=contract.go -destination=mocks_test.go -package=trip_test
@@ -24,4 +25,8 @@ type createPositionUsecase interface {
 
 type activeTripsRepository interface {
 	CountActive(context.Context) (int64, error)
+}
+
+type createCommandUsecase interface {
+	Execute(context.Context, uuid.UUID, model.CreateTripInput) (createcommand.Result, error)
 }

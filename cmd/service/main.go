@@ -116,6 +116,8 @@ func run(ctx context.Context) error {
 	)
 	defer cancel()
 
+	app.StopConsumer()
+
 	grpcStopped := make(chan struct{})
 	go func() {
 		app.GRPCServer.GracefulStop()

@@ -10,6 +10,7 @@ type BrokerConfig struct {
 	Brokers        []string
 	RequestTimeout time.Duration
 	EventsTopic    string
+	Consumer       ConsumerConfig
 }
 
 func loadBrokerConfig() (BrokerConfig, error) {
@@ -34,6 +35,11 @@ func loadBrokerConfig() (BrokerConfig, error) {
 	}
 
 	broker.EventsTopic, err = requiredString("TRIP_EVENTS_TOPIC")
+	if err != nil {
+		return BrokerConfig{}, err
+	}
+
+	broker.Consumer, err = loadConsumerConfig()
 	if err != nil {
 		return BrokerConfig{}, err
 	}

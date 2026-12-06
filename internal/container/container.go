@@ -60,6 +60,9 @@ type Container struct {
 	scannerTicker  positions.Ticker
 	GRPCServer     *transportgrpc.Server
 	kafkaClient    *kgo.Client
+	consumerClient *kgo.Client
+	consumerCancel context.CancelFunc
+	consumerDone   chan struct{}
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
@@ -298,8 +301,11 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	}
 
 	timeout := cfg.Database.QueryTimeout
+
+	createTripUsecase := createuc.New(tripRepository, txManager)
+
 	createTrip := triptelemetry.NewObservedCreateTrip(
-		createuc.New(tripRepository, txManager),
+		createTripUsecase,
 		tripsCreated,
 		logger,
 	)
@@ -414,6 +420,18 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		return nil, errors.Join(err, app.Close(cleanupCtx))
 	}
 
+	if err := app.startConsumer(ctx, cfg, producer, createTripUsecase, txManager, tripsCreated); err != nil {
+		grpcServer.Stop()
+
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(err, app.Close(cleanupCtx))
+	}
+
 	initialized = true
 	return app, nil
 }
@@ -422,6 +440,12 @@ func (c *Container) Close(ctx context.Context) error {
 	c.Logger.Info("stopping positions scanner")
 	c.scannerCancel()
 	c.scannerTicker.Stop()
+
+	if err := c.stopConsumer(ctx); err != nil {
+		c.positionPool.Close()
+		c.positionPool.Abort()
+		return err
+	}
 
 	select {
 	case <-c.scannerDone:
@@ -454,10 +478,10 @@ func (c *Container) Close(ctx context.Context) error {
 		}
 	}
 
-	c.kafkaClient.Close()
 	pushErr := c.pushConn.Close()
 
 	metricsErr := c.meterProvider.Shutdown(ctx)
+	c.kafkaClient.Close()
 	c.pool.Close()
 
 	return errors.Join(

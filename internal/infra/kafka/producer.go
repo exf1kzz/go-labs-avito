@@ -90,9 +90,8 @@ func (p *Producer) Publish(ctx context.Context, record *kgo.Record) (err error) 
 }
 
 func setRecordHeader(record *kgo.Record, key, value string) {
-	for i := range record.Headers {
-		if record.Headers[i].Key == key {
-			record.Headers[i].Value = []byte(value)
+	for _, header := range record.Headers {
+		if header.Key == key {
 			return
 		}
 	}

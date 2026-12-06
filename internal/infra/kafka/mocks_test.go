@@ -13,6 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
+	kadm "github.com/twmb/franz-go/pkg/kadm"
 	kgo "github.com/twmb/franz-go/pkg/kgo"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -51,4 +52,167 @@ func (m *MockproducerClient) TryProduce(arg0 context.Context, arg1 *kgo.Record, 
 func (mr *MockproducerClientMockRecorder) TryProduce(arg0, arg1, arg2 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TryProduce", reflect.TypeOf((*MockproducerClient)(nil).TryProduce), arg0, arg1, arg2)
+}
+
+// MockconsumerClient is a mock of consumerClient interface.
+type MockconsumerClient struct {
+	ctrl     *gomock.Controller
+	recorder *MockconsumerClientMockRecorder
+	isgomock struct{}
+}
+
+// MockconsumerClientMockRecorder is the mock recorder for MockconsumerClient.
+type MockconsumerClientMockRecorder struct {
+	mock *MockconsumerClient
+}
+
+// NewMockconsumerClient creates a new mock instance.
+func NewMockconsumerClient(ctrl *gomock.Controller) *MockconsumerClient {
+	mock := &MockconsumerClient{ctrl: ctrl}
+	mock.recorder = &MockconsumerClientMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockconsumerClient) EXPECT() *MockconsumerClientMockRecorder {
+	return m.recorder
+}
+
+// AllowRebalance mocks base method.
+func (m *MockconsumerClient) AllowRebalance() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "AllowRebalance")
+}
+
+// AllowRebalance indicates an expected call of AllowRebalance.
+func (mr *MockconsumerClientMockRecorder) AllowRebalance() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AllowRebalance", reflect.TypeOf((*MockconsumerClient)(nil).AllowRebalance))
+}
+
+// CommitRecords mocks base method.
+func (m *MockconsumerClient) CommitRecords(ctx context.Context, records ...*kgo.Record) error {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx}
+	for _, a := range records {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "CommitRecords", varargs...)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CommitRecords indicates an expected call of CommitRecords.
+func (mr *MockconsumerClientMockRecorder) CommitRecords(ctx any, records ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx}, records...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CommitRecords", reflect.TypeOf((*MockconsumerClient)(nil).CommitRecords), varargs...)
+}
+
+// PollRecords mocks base method.
+func (m *MockconsumerClient) PollRecords(ctx context.Context, maxRecords int) kgo.Fetches {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PollRecords", ctx, maxRecords)
+	ret0, _ := ret[0].(kgo.Fetches)
+	return ret0
+}
+
+// PollRecords indicates an expected call of PollRecords.
+func (mr *MockconsumerClientMockRecorder) PollRecords(ctx, maxRecords any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PollRecords", reflect.TypeOf((*MockconsumerClient)(nil).PollRecords), ctx, maxRecords)
+}
+
+// SetOffsets mocks base method.
+func (m *MockconsumerClient) SetOffsets(offsets map[string]map[int32]kgo.EpochOffset) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SetOffsets", offsets)
+}
+
+// SetOffsets indicates an expected call of SetOffsets.
+func (mr *MockconsumerClientMockRecorder) SetOffsets(offsets any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetOffsets", reflect.TypeOf((*MockconsumerClient)(nil).SetOffsets), offsets)
+}
+
+// MockmessageHandler is a mock of messageHandler interface.
+type MockmessageHandler struct {
+	ctrl     *gomock.Controller
+	recorder *MockmessageHandlerMockRecorder
+	isgomock struct{}
+}
+
+// MockmessageHandlerMockRecorder is the mock recorder for MockmessageHandler.
+type MockmessageHandlerMockRecorder struct {
+	mock *MockmessageHandler
+}
+
+// NewMockmessageHandler creates a new mock instance.
+func NewMockmessageHandler(ctrl *gomock.Controller) *MockmessageHandler {
+	mock := &MockmessageHandler{ctrl: ctrl}
+	mock.recorder = &MockmessageHandlerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockmessageHandler) EXPECT() *MockmessageHandlerMockRecorder {
+	return m.recorder
+}
+
+// Handle mocks base method.
+func (m *MockmessageHandler) Handle(ctx context.Context, record *kgo.Record) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Handle", ctx, record)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Handle indicates an expected call of Handle.
+func (mr *MockmessageHandlerMockRecorder) Handle(ctx, record any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Handle", reflect.TypeOf((*MockmessageHandler)(nil).Handle), ctx, record)
+}
+
+// MocklagClient is a mock of lagClient interface.
+type MocklagClient struct {
+	ctrl     *gomock.Controller
+	recorder *MocklagClientMockRecorder
+	isgomock struct{}
+}
+
+// MocklagClientMockRecorder is the mock recorder for MocklagClient.
+type MocklagClientMockRecorder struct {
+	mock *MocklagClient
+}
+
+// NewMocklagClient creates a new mock instance.
+func NewMocklagClient(ctrl *gomock.Controller) *MocklagClient {
+	mock := &MocklagClient{ctrl: ctrl}
+	mock.recorder = &MocklagClientMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MocklagClient) EXPECT() *MocklagClientMockRecorder {
+	return m.recorder
+}
+
+// Lag mocks base method.
+func (m *MocklagClient) Lag(ctx context.Context, groups ...string) (kadm.DescribedGroupLags, error) {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx}
+	for _, a := range groups {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "Lag", varargs...)
+	ret0, _ := ret[0].(kadm.DescribedGroupLags)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Lag indicates an expected call of Lag.
+func (mr *MocklagClientMockRecorder) Lag(ctx any, groups ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx}, groups...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lag", reflect.TypeOf((*MocklagClient)(nil).Lag), varargs...)
 }

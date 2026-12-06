@@ -15,6 +15,7 @@ import (
 
 	trip "github.com/exf1kzz/go-labs-avito/internal/domain/trip"
 	model "github.com/exf1kzz/go-labs-avito/internal/model"
+	createcommand "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/createcommand"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -173,4 +174,43 @@ func (m *MockactiveTripsRepository) CountActive(arg0 context.Context) (int64, er
 func (mr *MockactiveTripsRepositoryMockRecorder) CountActive(arg0 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountActive", reflect.TypeOf((*MockactiveTripsRepository)(nil).CountActive), arg0)
+}
+
+// MockcreateCommandUsecase is a mock of createCommandUsecase interface.
+type MockcreateCommandUsecase struct {
+	ctrl     *gomock.Controller
+	recorder *MockcreateCommandUsecaseMockRecorder
+	isgomock struct{}
+}
+
+// MockcreateCommandUsecaseMockRecorder is the mock recorder for MockcreateCommandUsecase.
+type MockcreateCommandUsecaseMockRecorder struct {
+	mock *MockcreateCommandUsecase
+}
+
+// NewMockcreateCommandUsecase creates a new mock instance.
+func NewMockcreateCommandUsecase(ctrl *gomock.Controller) *MockcreateCommandUsecase {
+	mock := &MockcreateCommandUsecase{ctrl: ctrl}
+	mock.recorder = &MockcreateCommandUsecaseMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockcreateCommandUsecase) EXPECT() *MockcreateCommandUsecaseMockRecorder {
+	return m.recorder
+}
+
+// Execute mocks base method.
+func (m *MockcreateCommandUsecase) Execute(arg0 context.Context, arg1 uuid.UUID, arg2 model.CreateTripInput) (createcommand.Result, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Execute", arg0, arg1, arg2)
+	ret0, _ := ret[0].(createcommand.Result)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Execute indicates an expected call of Execute.
+func (mr *MockcreateCommandUsecaseMockRecorder) Execute(arg0, arg1, arg2 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Execute", reflect.TypeOf((*MockcreateCommandUsecase)(nil).Execute), arg0, arg1, arg2)
 }
