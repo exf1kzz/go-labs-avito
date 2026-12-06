@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -15,11 +14,13 @@ import (
 
 	"github.com/exf1kzz/go-labs-avito/internal/config"
 	"github.com/exf1kzz/go-labs-avito/internal/container"
+	"github.com/exf1kzz/go-labs-avito/internal/infra/telemetry"
 )
 
 func main() {
 	if err := runWithSignal(); err != nil {
-		log.Fatalf("run service: %v", err)
+		telemetry.NewLogger("error").Error("service failed", "error", err)
+		os.Exit(1)
 	}
 }
 
@@ -103,9 +104,6 @@ func run(ctx context.Context) error {
 	select {
 	case serveErr = <-serverErrors:
 		stopped++
-		if serveErr != nil {
-			app.Logger.Error("server failed", "error", serveErr)
-		}
 	case <-ctx.Done():
 		app.Logger.Info("shutdown signal received")
 	}
@@ -126,7 +124,6 @@ func run(ctx context.Context) error {
 
 	var httpErr error
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		app.Logger.Error("graceful HTTP shutdown failed", "error", err)
 		httpErr = errors.Join(fmt.Errorf("shutdown HTTP: %w", err), httpServer.Close())
 	} else {
 		app.Logger.Info("HTTP server stopped")
@@ -137,7 +134,6 @@ func run(ctx context.Context) error {
 	case <-grpcStopped:
 		app.Logger.Info("gRPC server stopped")
 	case <-shutdownCtx.Done():
-		app.Logger.Error("graceful gRPC shutdown timed out")
 		app.GRPCServer.Stop()
 		grpcErr = fmt.Errorf("shutdown gRPC: %w", shutdownCtx.Err())
 	}
@@ -151,9 +147,19 @@ func run(ctx context.Context) error {
 		}
 	}
 
-	closeErr := app.Close(shutdownCtx)
-	if closeErr != nil {
-		app.Logger.Error("close application", "error", closeErr)
+	closeResult := make(chan error, 1)
+	go func() {
+		closeResult <- app.Close(shutdownCtx)
+	}()
+
+	var closeErr error
+	select {
+	case closeErr = <-closeResult:
+	case <-shutdownCtx.Done():
+		closeErr = fmt.Errorf(
+			"shutdown timeout exceeded; forcing exit: %w",
+			shutdownCtx.Err(),
+		)
 	}
 
 	return errors.Join(serveErr, httpErr, grpcErr, closeErr, shutdownCtx.Err())

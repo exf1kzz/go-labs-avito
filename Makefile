@@ -1,5 +1,5 @@
 .PHONY: generate run test test-integration test-race start stop status connect \
-	migrate migrate-down migrate-down-all migrate-status lint
+	migrate migrate-down migrate-down-all migrate-status lint fmt
 
 generate:
 	mkdir -p internal/generated
@@ -29,7 +29,7 @@ test:
 	go tool cover -func=coverage.out | tail -1
 
 test-integration:
-	set -a; . ./.env; set +a; go test -race -count=2 -tags=integration ./internal/repository/...
+	set -a; . ./.env.example; . ./.env; set +a; go test -race -count=2 -p 1 -tags=integration ./internal/repository/... ./internal/consumer/...
 
 test-race: test
 
