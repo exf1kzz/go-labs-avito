@@ -9,14 +9,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/exf1kzz/go-labs-avito/internal/config"
 	pushgateway "github.com/exf1kzz/go-labs-avito/internal/gateway/push"
+	pushv1 "github.com/exf1kzz/go-labs-avito/internal/generated/push/v1"
 	transportgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc"
 	creategrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/create"
 	finishgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/finish"
@@ -48,8 +49,8 @@ type Container struct {
 	Logger         *slog.Logger
 	tracerProvider *sdktrace.TracerProvider
 	meterProvider  *sdkmetric.MeterProvider
-	PushGateway    *pushgateway.Gateway
-	pushClient     *http.Client
+	PushGateway    *pushgateway.GRPCGateway
+	pushConn       *grpc.ClientConn
 	positionPool   *positions.Pool
 	scannerCancel  context.CancelFunc
 	scannerDone    chan struct{}
@@ -60,25 +61,10 @@ type Container struct {
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	logger := telemetry.NewLogger(cfg.LogLevel)
 
-	pushClient := &http.Client{Timeout: cfg.Push.RequestTimeout}
-	pushGateway, err := pushgateway.New(cfg.Push.URL, pushClient)
-	if err != nil {
-		return nil, fmt.Errorf("create push gateway: %w", err)
-	}
-
 	tracerProvider, err := telemetry.NewTracerProvider(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("create tracer provider: %w", err)
 	}
-
-	pushClient.Transport = otelhttp.NewTransport(
-		http.DefaultTransport,
-		otelhttp.WithTracerProvider(tracerProvider),
-		otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator(
-			propagation.TraceContext{},
-			propagation.Baggage{},
-		)),
-	)
 
 	meterProvider, err := telemetry.NewMeterProvider(ctx)
 	if err != nil {
@@ -153,6 +139,57 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 			tracerProvider.Shutdown(cleanupCtx),
 		)
 	}
+
+	rpcDuration, err := meterProvider.Meter("trip-service/grpc-client").
+		Float64Histogram("rpc.client.duration", metric.WithUnit("s"))
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create RPC client duration histogram: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	pushConn, err := grpc.NewClient(
+		cfg.Push.Address,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(telemetry.GRPCClient(
+			tracerProvider.Tracer("trip-service/grpc-client"),
+			rpcDuration,
+			logger,
+		)),
+	)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create push connection: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	initialized := false
+	defer func() {
+		if !initialized {
+			_ = pushConn.Close()
+		}
+	}()
+
+	pushGateway := pushgateway.NewGRPC(
+		pushv1.NewPushServiceClient(pushConn),
+		cfg.Push.RequestTimeout,
+	)
 
 	pool, err := postgres.NewPool(ctx, cfg.Database, tracerProvider, meterProvider)
 	if err != nil {
@@ -272,7 +309,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		tracerProvider: tracerProvider,
 		meterProvider:  meterProvider,
 		PushGateway:    pushGateway,
-		pushClient:     pushClient,
+		pushConn:       pushConn,
 		positionPool:   positionPool,
 		scannerCancel:  scannerCancel,
 		scannerDone:    scannerDone,
@@ -308,6 +345,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		return nil, errors.Join(err, app.Close(cleanupCtx))
 	}
 
+	initialized = true
 	return app, nil
 }
 
@@ -347,12 +385,13 @@ func (c *Container) Close(ctx context.Context) error {
 		}
 	}
 
-	c.pushClient.CloseIdleConnections()
+	pushErr := c.pushConn.Close()
 
 	metricsErr := c.meterProvider.Shutdown(ctx)
 	c.pool.Close()
 
 	return errors.Join(
+		pushErr,
 		metricsErr,
 		c.tracerProvider.Shutdown(ctx),
 	)

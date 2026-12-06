@@ -30,7 +30,7 @@ type DatabaseConfig struct {
 }
 
 type PushConfig struct {
-	URL            string
+	Address        string
 	RequestTimeout time.Duration
 }
 
@@ -145,7 +145,7 @@ func Load() (Config, error) {
 		)
 	}
 
-	config.Push.URL, err = requiredString("PUSH_HTTP_URL")
+	config.Push.Address, err = requiredString("PUSH_GRPC_ADDR")
 	if err != nil {
 		return Config{}, err
 	}
