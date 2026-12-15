@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/exf1kzz/go-labs-avito/internal/infra/ratelimit"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/retry"
 )
 
@@ -14,6 +15,8 @@ type PushConfig struct {
 	TaskTimeout    time.Duration
 	MaxAttempts    int
 	Backoff        retry.BackoffConfig
+	RateLimitRPS   float64
+	RateLimitBurst int
 }
 
 func loadPushConfig() (PushConfig, error) {
@@ -66,6 +69,25 @@ func loadPushConfig() (PushConfig, error) {
 
 	if _, err := retry.NewBackoff(cfg.Backoff); err != nil {
 		return PushConfig{}, fmt.Errorf("push backoff config: %w", err)
+	}
+
+	cfg.RateLimitRPS, err = requiredFloat64("PUSH_RATE_LIMIT_RPS")
+	if err != nil {
+		return PushConfig{}, err
+	}
+
+	burst, err := requiredInt32("PUSH_RATE_LIMIT_BURST")
+	if err != nil {
+		return PushConfig{}, err
+	}
+	cfg.RateLimitBurst = int(burst)
+
+	if _, err := ratelimit.New(
+		cfg.RateLimitRPS,
+		cfg.RateLimitBurst,
+		time.Now,
+	); err != nil {
+		return PushConfig{}, fmt.Errorf("push rate limit config: %w", err)
 	}
 
 	return cfg, nil

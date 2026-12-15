@@ -35,6 +35,7 @@ import (
 	kafkainfra "github.com/exf1kzz/go-labs-avito/internal/infra/kafka"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres/transaction"
+	"github.com/exf1kzz/go-labs-avito/internal/infra/ratelimit"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/retry"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/telemetry"
 	triptelemetry "github.com/exf1kzz/go-labs-avito/internal/infra/telemetry/trip"
@@ -77,6 +78,15 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		return nil, fmt.Errorf("create push retrier: %w", err)
 	}
 
+	pushLimiter, err := ratelimit.New(
+		cfg.Push.RateLimitRPS,
+		cfg.Push.RateLimitBurst,
+		time.Now,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create push rate limiter: %w", err)
+	}
+
 	logger := telemetry.NewLogger(cfg.LogLevel)
 
 	tracerProvider, err := telemetry.NewTracerProvider(ctx)
@@ -91,6 +101,21 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 		return nil, errors.Join(
 			fmt.Errorf("create meter provider: %w", err),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	rateLimitDecisions, err := meterProvider.Meter("trip-service/push").Int64Counter("tripgo.ratelimit.decisions")
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create rate limit decisions counter: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
 			tracerProvider.Shutdown(cleanupCtx),
 		)
 	}
@@ -209,6 +234,8 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		cfg.Push.RequestTimeout,
 		cfg.Push.TaskTimeout,
 		pushRetrier,
+		pushLimiter,
+		rateLimitDecisions,
 	)
 
 	eventsPublished, err := tripMeter.Int64Counter("tripgo.events.published")
