@@ -41,7 +41,7 @@ func (b *Backoff) Delay(attempt int, sample float64) time.Duration {
 	base := float64(b.cfg.Initial) * math.Pow(b.cfg.Multiplier, float64(attempt))
 	base = math.Min(base, float64(b.cfg.Max))
 
-	factor := 1 + b.cfg.Jitter * (2 * sample - 1)
+	factor := 1 + b.cfg.Jitter*(2*sample-1)
 	delay := base * factor
 
 	if delay >= float64(b.cfg.Max) {

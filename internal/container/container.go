@@ -35,6 +35,7 @@ import (
 	kafkainfra "github.com/exf1kzz/go-labs-avito/internal/infra/kafka"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres/transaction"
+	"github.com/exf1kzz/go-labs-avito/internal/infra/retry"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/telemetry"
 	triptelemetry "github.com/exf1kzz/go-labs-avito/internal/infra/telemetry/trip"
 	triprepo "github.com/exf1kzz/go-labs-avito/internal/repository/trip"
@@ -66,6 +67,16 @@ type Container struct {
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
+	pushBackoff, err := retry.NewBackoff(cfg.Push.Backoff)
+	if err != nil {
+		return nil, fmt.Errorf("create push backoff: %w", err)
+	}
+
+	pushRetrier, err := retry.New(cfg.Push.MaxAttempts, pushBackoff, pushgateway.ClassifyError)
+	if err != nil {
+		return nil, fmt.Errorf("create push retrier: %w", err)
+	}
+
 	logger := telemetry.NewLogger(cfg.LogLevel)
 
 	tracerProvider, err := telemetry.NewTracerProvider(ctx)
@@ -196,6 +207,8 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	pushGateway := pushgateway.NewGRPC(
 		pushv1.NewPushServiceClient(pushConn),
 		cfg.Push.RequestTimeout,
+		cfg.Push.TaskTimeout,
+		pushRetrier,
 	)
 
 	eventsPublished, err := tripMeter.Int64Counter("tripgo.events.published")
@@ -281,7 +294,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 			QueueSize:      cfg.Positions.QueueSize,
 			StaleAfter:     cfg.Positions.StaleAfter,
 			QueryTimeout:   cfg.Database.QueryTimeout,
-			RequestTimeout: cfg.Push.RequestTimeout,
+			RequestTimeout: cfg.Push.TaskTimeout,
 		},
 		time.Now,
 		logger,
