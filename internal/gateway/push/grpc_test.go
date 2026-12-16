@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -160,4 +161,8 @@ func newPushGateway(
 		limiter,
 		decisions,
 	)
+}
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
 }

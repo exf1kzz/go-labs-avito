@@ -133,3 +133,57 @@ func TestPoolContinuesAfterPushError(t *testing.T) {
 	pool.Close()
 	pool.Wait()
 }
+
+func TestPoolContinuesAfterPanic(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	repo := NewMocktripReader(ctrl)
+	push := NewMockpushSender(ctrl)
+
+	now := time.Now()
+	first, second, driverID := uuid.New(), uuid.New(), uuid.New()
+
+	gomock.InOrder(
+		repo.EXPECT().
+			GetByID(gomock.Any(), first).
+			DoAndReturn(func(context.Context, uuid.UUID) (domaintrip.Trip, error) {
+				panic("repository panic")
+			}),
+		repo.EXPECT().
+			GetByID(gomock.Any(), second).
+			Return(domaintrip.Trip{
+				ID:        second,
+				DriverID:  driverID,
+				Status:    domaintrip.ActiveStatus,
+				StartedAt: now.Add(-2 * time.Minute),
+			}, nil),
+		push.EXPECT().
+			RequestPosition(gomock.Any(), driverID, second).
+			Return(nil),
+	)
+
+	cfg := testPoolConfig()
+	cfg.QueueSize = 2
+
+	pool, err := positions.NewPool(
+		repo,
+		push,
+		cfg,
+		func() time.Time { return now },
+		testLogger(),
+		metricnoop.NewMeterProvider().Meter("test"),
+		tracenoop.NewTracerProvider().Tracer("test"),
+	)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		pool.Abort()
+		pool.Close()
+		pool.Wait()
+	})
+
+	require.Equal(t, positions.SubmitQueued, pool.TrySubmit(t.Context(), first))
+	require.Equal(t, positions.SubmitQueued, pool.TrySubmit(t.Context(), second))
+
+	pool.Close()
+	pool.Wait()
+}

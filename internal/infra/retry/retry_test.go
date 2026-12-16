@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
 
 	"github.com/exf1kzz/go-labs-avito/internal/infra/retry"
 )
@@ -226,4 +227,8 @@ func TestRetrierAlreadyCanceled(t *testing.T) {
 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Zero(t, calls)
+}
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
 }

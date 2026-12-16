@@ -11,6 +11,7 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
 
 	"github.com/exf1kzz/go-labs-avito/internal/infra/kafka"
@@ -98,4 +99,8 @@ func TestProducerPublishCanceled(t *testing.T) {
 
 	err = producer.Publish(ctx, &kgo.Record{Topic: testEventsTopic})
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
 }

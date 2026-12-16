@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
 
 	"github.com/exf1kzz/go-labs-avito/internal/infra/ratelimit"
 )
@@ -64,4 +65,8 @@ func TestLimiterConcurrent(t *testing.T) {
 	wg.Wait()
 
 	assert.Equal(t, int64(20), allowed.Load())
+}
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
 }
