@@ -22,7 +22,7 @@ import (
 func (c *Container) startConsumer(
 	ctx context.Context,
 	cfg config.Config,
-	producer *kafkainfra.Producer,
+	producer *kafkainfra.RetryingProducer,
 	creator *createuc.Usecase,
 	manager *transaction.TransactionManager,
 	created metric.Int64Counter,

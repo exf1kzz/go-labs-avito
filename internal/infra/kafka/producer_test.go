@@ -16,6 +16,8 @@ import (
 	"github.com/exf1kzz/go-labs-avito/internal/infra/kafka"
 )
 
+const testEventsTopic = "trip.events.v1"
+
 func TestProducerPublish(t *testing.T) {
 	provider := sdktrace.NewTracerProvider()
 	t.Cleanup(func() {
@@ -37,7 +39,7 @@ func TestProducerPublish(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			client := NewMockproducerClient(gomock.NewController(t))
 			record := &kgo.Record{
-				Topic: "trip.events.v1",
+				Topic: testEventsTopic,
 				Headers: []kgo.RecordHeader{
 					{Key: "content-type", Value: []byte("application/json")},
 				},
@@ -94,6 +96,6 @@ func TestProducerPublishCanceled(t *testing.T) {
 		duration,
 	)
 
-	err = producer.Publish(ctx, &kgo.Record{Topic: "trip.events.v1"})
+	err = producer.Publish(ctx, &kgo.Record{Topic: testEventsTopic})
 	assert.ErrorIs(t, err, context.Canceled)
 }

@@ -87,6 +87,20 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		return nil, fmt.Errorf("create push rate limiter: %w", err)
 	}
 
+	brokerBackoff, err := retry.NewBackoff(cfg.Broker.Backoff)
+	if err != nil {
+		return nil, fmt.Errorf("create broker backoff: %w", err)
+	}
+
+	brokerRetrier, err := retry.New(
+		cfg.Broker.MaxAttempts,
+		brokerBackoff,
+		kafkainfra.ClassifyPublishError,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create broker retrier: %w", err)
+	}
+
 	logger := telemetry.NewLogger(cfg.LogLevel)
 
 	tracerProvider, err := telemetry.NewTracerProvider(ctx)
@@ -284,11 +298,17 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		}
 	}()
 
-	producer := kafkainfra.NewProducer(
+	baseProducer := kafkainfra.NewProducer(
 		kafkaClient,
 		cfg.Broker.RequestTimeout,
 		tracerProvider.Tracer("trip-service/kafka"),
 		publishDuration,
+	)
+
+	producer := kafkainfra.NewRetryingProducer(
+		baseProducer,
+		brokerRetrier,
+		cfg.Broker.PublishTimeout,
 	)
 
 	eventPublisher := tripevents.New(
