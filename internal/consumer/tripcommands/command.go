@@ -40,6 +40,13 @@ func decodeCommand(body []byte) (createTripCommand, error) {
 		return createTripCommand{}, fmt.Errorf("validate command fields: %w", err)
 	}
 
+	if _, offset := command.IssuedAt.Zone(); offset != 0 {
+		return createTripCommand{}, &domaintrip.ValidationError{
+			Field:  "issued_at",
+			Reason: "must be in UTC",
+		}
+	}
+
 	return command, nil
 }
 
