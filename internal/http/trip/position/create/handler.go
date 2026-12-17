@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"go.opentelemetry.io/otel/metric"
-
 	domaintrip "github.com/exf1kzz/go-labs-avito/internal/domain/trip"
 	api "github.com/exf1kzz/go-labs-avito/internal/generated"
 	"github.com/exf1kzz/go-labs-avito/internal/http/domainerror"
@@ -19,20 +17,17 @@ type Handler struct {
 	usecase      usecase
 	queryTimeout time.Duration
 	logger       *slog.Logger
-	saved        metric.Int64Counter
 }
 
 func New(
 	usecase usecase,
 	queryTimeout time.Duration,
 	logger *slog.Logger,
-	saved metric.Int64Counter,
 ) *Handler {
 	return &Handler{
 		usecase:      usecase,
 		queryTimeout: queryTimeout,
 		logger:       logger,
-		saved:        saved,
 	}
 }
 
@@ -62,9 +57,6 @@ func (h *Handler) CreateTripPosition(
 		domainerror.Write(h.logger, w, r, err)
 		return
 	}
-
-	h.saved.Add(ctx, 1)
-	h.logger.DebugContext(ctx, "trip position saved", "trip_id", tripID.String())
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)

@@ -22,7 +22,7 @@ func (r *TripRepository) ListStaleActive(
 	query, args, err := sq.
 		Select("id").
 		From("trips").
-		Where(sq.Eq{"status": domaintrip.ActiveStatus}).
+		Where(sq.Eq{statusColumn: domaintrip.ActiveStatus}).
 		Where(sq.Expr(
 			"COALESCE(last_position_at, started_at) < now() - make_interval(secs => ?::double precision)",
 			timeout.Seconds(),

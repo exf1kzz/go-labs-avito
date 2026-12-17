@@ -13,12 +13,18 @@ type traceHandler struct {
 
 func (h *traceHandler) Handle(ctx context.Context, record slog.Record) error {
 	span := trace.SpanContextFromContext(ctx)
+
+	var traceID, spanID string
 	if span.IsValid() {
-		record.AddAttrs(
-			slog.String("trace_id", span.TraceID().String()),
-			slog.String("span_id", span.SpanID().String()),
-		)
+		traceID = span.TraceID().String()
+		spanID = span.SpanID().String()
 	}
+
+	record.AddAttrs(
+		slog.String("trace_id", traceID),
+		slog.String("span_id", spanID),
+	)
+
 	return h.Handler.Handle(ctx, record)
 }
 

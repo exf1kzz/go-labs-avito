@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.uber.org/mock/gomock"
 
 	domaintrip "github.com/exf1kzz/go-labs-avito/internal/domain/trip"
@@ -55,8 +54,6 @@ func TestFinishTrip(t *testing.T) {
 		FinishedAt: &finishedAt,
 	}
 
-	counter, err := metricnoop.NewMeterProvider().Meter("test").Int64Counter("tripgo.trips.completed")
-	require.NoError(t, err)
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 
 	tests := []struct {
@@ -73,7 +70,7 @@ func TestFinishTrip(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *finishhttp.Handler {
 				uc := NewMockusecase(ctrl)
 				uc.EXPECT().Execute(gomock.Any(), id).Return(completedTrip, nil)
-				return finishhttp.New(uc, time.Second, logger, counter)
+				return finishhttp.New(uc, time.Second, logger)
 			},
 			in:              id,
 			wantStatus:      http.StatusOK,
@@ -85,7 +82,7 @@ func TestFinishTrip(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *finishhttp.Handler {
 				uc := NewMockusecase(ctrl)
 				uc.EXPECT().Execute(gomock.Any(), id).Return(domaintrip.Trip{}, fmt.Errorf("finish: %w", domaintrip.ErrTripCompleted))
-				return finishhttp.New(uc, time.Second, logger, counter)
+				return finishhttp.New(uc, time.Second, logger)
 			},
 			in:              id,
 			wantStatus:      http.StatusConflict,
@@ -97,7 +94,7 @@ func TestFinishTrip(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *finishhttp.Handler {
 				uc := NewMockusecase(ctrl)
 				uc.EXPECT().Execute(gomock.Any(), id).Return(domaintrip.Trip{}, domaintrip.ErrTripNotFound)
-				return finishhttp.New(uc, time.Second, logger, counter)
+				return finishhttp.New(uc, time.Second, logger)
 			},
 			in:              id,
 			wantStatus:      http.StatusNotFound,
@@ -109,7 +106,7 @@ func TestFinishTrip(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *finishhttp.Handler {
 				uc := NewMockusecase(ctrl)
 				uc.EXPECT().Execute(gomock.Any(), id).Return(domaintrip.Trip{}, dbErr)
-				return finishhttp.New(uc, time.Second, logger, counter)
+				return finishhttp.New(uc, time.Second, logger)
 			},
 			in:              id,
 			wantStatus:      http.StatusInternalServerError,

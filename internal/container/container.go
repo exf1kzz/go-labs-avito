@@ -9,23 +9,34 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/exf1kzz/go-labs-avito/internal/config"
 	pushgateway "github.com/exf1kzz/go-labs-avito/internal/gateway/push"
+	"github.com/exf1kzz/go-labs-avito/internal/gateway/tripevents"
+	pushv1 "github.com/exf1kzz/go-labs-avito/internal/generated/push/v1"
+	transportgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc"
+	creategrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/create"
+	finishgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/finish"
+	getgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/get"
+	positioncreategrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/position/create"
+	positionlistgrpc "github.com/exf1kzz/go-labs-avito/internal/grpc/trip/position/list"
 	transport "github.com/exf1kzz/go-labs-avito/internal/http"
 	createhttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/create"
 	finishhttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/finish"
 	gethttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/get"
 	positioncreatehttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/position/create"
 	positionlisthttp "github.com/exf1kzz/go-labs-avito/internal/http/trip/position/list"
+	kafkainfra "github.com/exf1kzz/go-labs-avito/internal/infra/kafka"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres/transaction"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/telemetry"
+	triptelemetry "github.com/exf1kzz/go-labs-avito/internal/infra/telemetry/trip"
 	triprepo "github.com/exf1kzz/go-labs-avito/internal/repository/trip"
 	createuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/create"
 	finishuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/finish"
@@ -41,40 +52,30 @@ type Container struct {
 	Logger         *slog.Logger
 	tracerProvider *sdktrace.TracerProvider
 	meterProvider  *sdkmetric.MeterProvider
-	PushGateway    *pushgateway.Gateway
-	pushClient     *http.Client
+	PushGateway    *pushgateway.GRPCGateway
+	pushConn       *grpc.ClientConn
 	positionPool   *positions.Pool
 	scannerCancel  context.CancelFunc
 	scannerDone    chan struct{}
 	scannerTicker  positions.Ticker
+	GRPCServer     *transportgrpc.Server
+	kafkaClient    *kgo.Client
+	consumerClient *kgo.Client
+	consumerCancel context.CancelFunc
+	consumerDone   chan struct{}
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	logger := telemetry.NewLogger(cfg.LogLevel)
-
-	pushClient := &http.Client{Timeout: cfg.Push.RequestTimeout}
-	pushGateway, err := pushgateway.New(cfg.Push.URL, pushClient)
-	if err != nil {
-		return nil, fmt.Errorf("create push gateway: %w", err)
-	}
 
 	tracerProvider, err := telemetry.NewTracerProvider(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("create tracer provider: %w", err)
 	}
 
-	pushClient.Transport = otelhttp.NewTransport(
-		http.DefaultTransport,
-		otelhttp.WithTracerProvider(tracerProvider),
-		otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator(
-			propagation.TraceContext{},
-			propagation.Baggage{},
-		)),
-	)
-
 	meterProvider, err := telemetry.NewMeterProvider(ctx)
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -86,7 +87,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	activeRequests, err := meterProvider.Meter("trip-service/http").
 		Int64UpDownCounter("http.server.active_requests", metric.WithUnit("{request}"))
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -100,7 +101,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	tripsCreated, err := tripMeter.Int64Counter("tripgo.trips.created")
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -112,7 +113,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	tripsCompleted, err := tripMeter.Int64Counter("tripgo.trips.completed")
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -124,7 +125,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	positionsSaved, err := tripMeter.Int64Counter("tripgo.positions.saved")
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -136,7 +137,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	staleChecks, err := tripMeter.Int64Counter("tripgo.stale_checks")
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -146,9 +147,120 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		)
 	}
 
+	rpcDuration, err := meterProvider.Meter("trip-service/grpc-client").
+		Float64Histogram("rpc.client.duration", metric.WithUnit("s"))
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create RPC client duration histogram: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	pushConn, err := grpc.NewClient(
+		cfg.Push.Address,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(telemetry.GRPCClient(
+			tracerProvider.Tracer("trip-service/grpc-client"),
+			rpcDuration,
+			logger,
+		)),
+	)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create push connection: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	initialized := false
+	defer func() {
+		if !initialized {
+			_ = pushConn.Close()
+		}
+	}()
+
+	pushGateway := pushgateway.NewGRPC(
+		pushv1.NewPushServiceClient(pushConn),
+		cfg.Push.RequestTimeout,
+	)
+
+	eventsPublished, err := tripMeter.Int64Counter("tripgo.events.published")
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create events published counter: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	publishDuration, err := meterProvider.Meter("trip-service/kafka").
+		Float64Histogram("messaging.publish.duration", metric.WithUnit("s"))
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create publish duration histogram: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	kafkaClient, err := kafkainfra.NewProducerClient(
+		cfg.Broker.Brokers,
+		cfg.Broker.RequestTimeout,
+	)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(
+			err,
+			meterProvider.Shutdown(cleanupCtx),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	defer func() {
+		if !initialized {
+			kafkaClient.Close()
+		}
+	}()
+
+	producer := kafkainfra.NewProducer(
+		kafkaClient,
+		cfg.Broker.RequestTimeout,
+		tracerProvider.Tracer("trip-service/kafka"),
+		publishDuration,
+	)
+
+	eventPublisher := tripevents.New(
+		producer,
+		cfg.Broker.EventsTopic,
+		eventsPublished,
+		time.Now,
+	)
+
 	pool, err := postgres.NewPool(ctx, cfg.Database, tracerProvider, meterProvider)
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -178,7 +290,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	)
 	if err != nil {
 		pool.Close()
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 		defer cancel()
 
 		return nil, errors.Join(
@@ -189,14 +301,56 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	}
 
 	timeout := cfg.Database.QueryTimeout
+
+	createTripUsecase := createuc.New(tripRepository, txManager)
+
+	createTrip := triptelemetry.NewObservedCreateTrip(
+		createTripUsecase,
+		tripsCreated,
+		logger,
+	)
+
+	getTrip := getuc.New(tripRepository)
+
+	finishTrip := triptelemetry.NewObservedFinishTrip(
+		finishuc.WithPublishing(
+			finishuc.New(tripRepository, txManager),
+			eventPublisher,
+			logger,
+		),
+		tripsCompleted,
+		logger,
+	)
+
+	createPosition := triptelemetry.NewObservedCreatePosition(
+		positioncreateuc.New(
+			tripRepository,
+			txManager,
+			positionPool,
+			time.Now,
+		),
+		positionsSaved,
+		logger,
+	)
+
+	listPositions := positionlistuc.New(tripRepository)
+
 	tripHandler := transport.NewServer(
 		pool,
-		createhttp.New(createuc.New(tripRepository, txManager), timeout, logger, tripsCreated),
-		gethttp.New(getuc.New(tripRepository), timeout, logger),
-		finishhttp.New(finishuc.New(tripRepository, txManager), timeout, logger, tripsCompleted),
-		positioncreatehttp.New(positioncreateuc.New(tripRepository, txManager, positionPool, time.Now), timeout, logger, positionsSaved),
-		positionlisthttp.New(positionlistuc.New(tripRepository), timeout, logger),
+		createhttp.New(createTrip, timeout, logger),
+		gethttp.New(getTrip, timeout, logger),
+		finishhttp.New(finishTrip, timeout, logger),
+		positioncreatehttp.New(createPosition, timeout, logger),
+		positionlisthttp.New(listPositions, timeout, logger),
 		timeout,
+	)
+
+	grpcService := transportgrpc.NewTripService(
+		creategrpc.New(createTrip, timeout),
+		getgrpc.New(getTrip, timeout),
+		finishgrpc.New(finishTrip, timeout),
+		positioncreategrpc.New(createPosition, timeout),
+		positionlistgrpc.New(listPositions, timeout),
 	)
 
 	scanner := positions.New(
@@ -222,25 +376,76 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		"interval", cfg.Positions.CheckInterval,
 	)
 
-	return &Container{
+	app := &Container{
 		Handler:        transport.New(tripHandler, logger, tracerProvider, meterProvider, activeRequests),
 		pool:           pool,
 		Logger:         logger,
 		tracerProvider: tracerProvider,
 		meterProvider:  meterProvider,
 		PushGateway:    pushGateway,
-		pushClient:     pushClient,
+		pushConn:       pushConn,
 		positionPool:   positionPool,
 		scannerCancel:  scannerCancel,
 		scannerDone:    scannerDone,
 		scannerTicker:  scannerTicker,
-	}, nil
+		kafkaClient:    kafkaClient,
+	}
+
+	grpcServer, err := transportgrpc.NewServer(
+		grpcService,
+		logger,
+		tracerProvider,
+		meterProvider,
+	)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(fmt.Errorf("create grpc server: %w", err), app.Close(cleanupCtx))
+	}
+
+	app.GRPCServer = grpcServer
+
+	if err := triptelemetry.RegisterActiveTrips(
+		tripMeter,
+		tripRepository,
+		cfg.Database.QueryTimeout,
+		logger,
+	); err != nil {
+		grpcServer.Stop()
+
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+
+		return nil, errors.Join(err, app.Close(cleanupCtx))
+	}
+
+	if err := app.startConsumer(ctx, cfg, producer, createTripUsecase, txManager, tripsCreated); err != nil {
+		grpcServer.Stop()
+
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(err, app.Close(cleanupCtx))
+	}
+
+	initialized = true
+	return app, nil
 }
 
 func (c *Container) Close(ctx context.Context) error {
 	c.Logger.Info("stopping positions scanner")
 	c.scannerCancel()
 	c.scannerTicker.Stop()
+
+	if err := c.stopConsumer(ctx); err != nil {
+		c.positionPool.Close()
+		c.positionPool.Abort()
+		return err
+	}
 
 	select {
 	case <-c.scannerDone:
@@ -273,11 +478,15 @@ func (c *Container) Close(ctx context.Context) error {
 		}
 	}
 
-	c.pushClient.CloseIdleConnections()
+	pushErr := c.pushConn.Close()
+
+	metricsErr := c.meterProvider.Shutdown(ctx)
+	c.kafkaClient.Close()
 	c.pool.Close()
 
 	return errors.Join(
-		c.meterProvider.Shutdown(ctx),
+		pushErr,
+		metricsErr,
 		c.tracerProvider.Shutdown(ctx),
 	)
 }

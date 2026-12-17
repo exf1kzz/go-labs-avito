@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.uber.org/mock/gomock"
 
 	domaintrip "github.com/exf1kzz/go-labs-avito/internal/domain/trip"
@@ -38,8 +37,6 @@ func TestCreateTripPosition(t *testing.T) {
 	saved.ID = 42
 	dbErr := errors.New("secret database detail")
 
-	counter, err := metricnoop.NewMeterProvider().Meter("test").Int64Counter("tripgo.positions.saved")
-	require.NoError(t, err)
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 
 	tests := []struct {
@@ -116,7 +113,7 @@ func TestCreateTripPosition(t *testing.T) {
 				tt.setup(uc)
 			}
 
-			handler := createhttp.New(uc, time.Second, logger, counter)
+			handler := createhttp.New(uc, time.Second, logger)
 			req := httptest.NewRequest(
 				http.MethodPost,
 				"/api/v1/trips/"+tripID.String()+"/positions",

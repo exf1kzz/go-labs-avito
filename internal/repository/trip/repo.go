@@ -1,5 +1,7 @@
 package trip
 
+const statusColumn = "status"
+
 type TripRepository struct {
 	transactionManager transactionManager
 }

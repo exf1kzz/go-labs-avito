@@ -24,8 +24,8 @@ func (r *TripRepository) Finish(
 		Set("finished_at", finishedAt).
 		Set("updated_at", finishedAt).
 		Where(sq.Eq{
-			"id":     tripID,
-			"status": domaintrip.ActiveStatus,
+			"id":         tripID,
+			statusColumn: domaintrip.ActiveStatus,
 		}).
 		Suffix(`
 			RETURNING
