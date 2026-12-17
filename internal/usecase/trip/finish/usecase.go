@@ -13,12 +13,14 @@ import (
 type Usecase struct {
 	repository tripRepository
 	txManager  txManager
+	events     eventRecorder
 }
 
-func New(repository tripRepository, txManager txManager) *Usecase {
+func New(repository tripRepository, txManager txManager, events eventRecorder) *Usecase {
 	return &Usecase{
 		repository: repository,
 		txManager:  txManager,
+		events:     events,
 	}
 }
 
@@ -42,9 +44,11 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (domaintrip.Trip, e
 			return err
 		}
 
-		return u.repository.AddStatusHistory(
-			txCtx, id, &fromStatus, current.Status, nil, finishedAt,
-		)
+		if err := u.repository.AddStatusHistory(txCtx, id, &fromStatus, current.Status, nil, finishedAt); err != nil {
+			return err
+		}
+
+		return u.events.RecordTripCompleted(txCtx, updated)
 	})
 	if err != nil {
 		return domaintrip.Trip{}, fmt.Errorf("finish trip: %w", err)

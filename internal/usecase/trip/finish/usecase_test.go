@@ -30,6 +30,7 @@ func TestExecute(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *finishuc.Usecase {
 				repo := NewMocktripRepository(ctrl)
 				tx := NewMocktxManager(ctrl)
+				events := NewMockeventRecorder(ctrl)
 				expectTransaction(tx, ctx)
 
 				var finishedAt time.Time
@@ -62,9 +63,10 @@ func TestExecute(t *testing.T) {
 							return at.Equal(finishedAt)
 						}),
 					).Return(nil),
+					events.EXPECT().RecordTripCompleted(ctx, gomock.Any()).Return(nil),
 				)
 
-				return finishuc.New(repo, tx)
+				return finishuc.New(repo, tx, events)
 			},
 			in:      id,
 			want:    domaintrip.Trip{ID: id, Status: domaintrip.CompletedStatus},
@@ -75,12 +77,13 @@ func TestExecute(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *finishuc.Usecase {
 				repo := NewMocktripRepository(ctrl)
 				tx := NewMocktxManager(ctrl)
+				events := NewMockeventRecorder(ctrl)
 				expectTransaction(tx, ctx)
 
 				repo.EXPECT().GetByID(ctx, id).Return(
 					domaintrip.Trip{ID: id, Status: domaintrip.CompletedStatus}, nil,
 				)
-				return finishuc.New(repo, tx)
+				return finishuc.New(repo, tx, events)
 			},
 			in:   id,
 			want: domaintrip.Trip{},
@@ -93,10 +96,11 @@ func TestExecute(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *finishuc.Usecase {
 				repo := NewMocktripRepository(ctrl)
 				tx := NewMocktxManager(ctrl)
+				events := NewMockeventRecorder(ctrl)
 				expectTransaction(tx, ctx)
 
 				repo.EXPECT().GetByID(ctx, id).Return(domaintrip.Trip{}, domaintrip.ErrTripNotFound)
-				return finishuc.New(repo, tx)
+				return finishuc.New(repo, tx, events)
 			},
 			in:   id,
 			want: domaintrip.Trip{},
@@ -109,6 +113,7 @@ func TestExecute(t *testing.T) {
 			setup: func(ctrl *gomock.Controller) *finishuc.Usecase {
 				repo := NewMocktripRepository(ctrl)
 				tx := NewMocktxManager(ctrl)
+				events := NewMockeventRecorder(ctrl)
 				expectTransaction(tx, ctx)
 
 				gomock.InOrder(
@@ -121,7 +126,7 @@ func TestExecute(t *testing.T) {
 						}),
 					).Return(domaintrip.Trip{}, assert.AnError),
 				)
-				return finishuc.New(repo, tx)
+				return finishuc.New(repo, tx, events)
 			},
 			in:   id,
 			want: domaintrip.Trip{},

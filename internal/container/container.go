@@ -39,6 +39,7 @@ import (
 	"github.com/exf1kzz/go-labs-avito/internal/infra/retry"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/telemetry"
 	triptelemetry "github.com/exf1kzz/go-labs-avito/internal/infra/telemetry/trip"
+	outboxrepo "github.com/exf1kzz/go-labs-avito/internal/repository/outbox"
 	triprepo "github.com/exf1kzz/go-labs-avito/internal/repository/trip"
 	createuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/create"
 	finishuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/finish"
@@ -252,18 +253,6 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		rateLimitDecisions,
 	)
 
-	eventsPublished, err := tripMeter.Int64Counter("tripgo.events.published")
-	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-		defer cancel()
-
-		return nil, errors.Join(
-			fmt.Errorf("create events published counter: %w", err),
-			meterProvider.Shutdown(cleanupCtx),
-			tracerProvider.Shutdown(cleanupCtx),
-		)
-	}
-
 	publishDuration, err := meterProvider.Meter("trip-service/kafka").
 		Float64Histogram("messaging.publish.duration", metric.WithUnit("s"))
 	if err != nil {
@@ -311,13 +300,6 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		cfg.Broker.PublishTimeout,
 	)
 
-	eventPublisher := tripevents.New(
-		producer,
-		cfg.Broker.EventsTopic,
-		eventsPublished,
-		time.Now,
-	)
-
 	pool, err := postgres.NewPool(ctx, cfg.Database, tracerProvider, meterProvider)
 	if err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
@@ -332,6 +314,11 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	txManager := transaction.NewTransactionManager(pool)
 	tripRepository := triprepo.NewTripRepository(txManager)
+
+	eventRecorder := tripevents.NewOutboxWriter(
+		outboxrepo.New(txManager),
+		time.Now,
+	)
 
 	positionPool, err := positions.NewPool(
 		tripRepository,
@@ -373,11 +360,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	getTrip := getuc.New(tripRepository)
 
 	finishTrip := triptelemetry.NewObservedFinishTrip(
-		finishuc.WithPublishing(
-			finishuc.New(tripRepository, txManager),
-			eventPublisher,
-			logger,
-		),
+		finishuc.New(tripRepository, txManager, eventRecorder),
 		tripsCompleted,
 		logger,
 	)
