@@ -80,6 +80,16 @@ func TestHandle(t *testing.T) {
 			usecaseErr: assert.AnError,
 			dlqErr:     assert.AnError,
 		},
+		{
+			name: "issued at is not UTC",
+			body: strings.Replace(
+				commandJSON,
+				"2026-12-06T12:00:00Z",
+				"2026-12-06T15:00:00+03:00",
+				1,
+			),
+			invalid: true,
+		},
 	}
 
 	for _, tt := range tests {
