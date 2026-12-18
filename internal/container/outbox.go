@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/exf1kzz/go-labs-avito/internal/config"
 	"github.com/exf1kzz/go-labs-avito/internal/gateway/tripevents"
 	kafkainfra "github.com/exf1kzz/go-labs-avito/internal/infra/kafka"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres/transaction"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/retry"
+	outboxtelemetry "github.com/exf1kzz/go-labs-avito/internal/infra/telemetry/outbox"
 	outboxrepo "github.com/exf1kzz/go-labs-avito/internal/repository/outbox"
 	outboxworker "github.com/exf1kzz/go-labs-avito/internal/worker/outbox"
 )
@@ -32,9 +35,41 @@ func (c *Container) startOutbox(
 		published,
 	)
 
-	worker, err := outboxworker.New(
-		outboxrepo.New(manager),
+	repository := outboxrepo.New(manager)
+	meter := c.meterProvider.Meter("trip-service/outbox")
+
+	outboxPublished, err := meter.Int64Counter("tripgo.outbox.published")
+	if err != nil {
+		return fmt.Errorf("create outbox published counter: %w", err)
+	}
+
+	age, err := meter.Float64Histogram(
+		"tripgo.outbox.age",
+		metric.WithUnit("s"),
+	)
+	if err != nil {
+		return fmt.Errorf("create outbox age histogram: %w", err)
+	}
+
+	if err := outboxtelemetry.RegisterPending(
+		meter,
+		repository,
+		cfg.Database.QueryTimeout,
+		c.Logger,
+	); err != nil {
+		return err
+	}
+
+	observedPublisher := outboxtelemetry.NewObservedPublisher(
 		publisher,
+		outboxPublished,
+		age,
+		time.Now,
+	)
+
+	worker, err := outboxworker.New(
+		repository,
+		observedPublisher,
 		manager,
 		outboxworker.Config{
 			BatchSize:      cfg.Outbox.BatchSize,

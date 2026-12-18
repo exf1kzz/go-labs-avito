@@ -11,11 +11,11 @@ import (
 
 func (r *Repository) MarkPublished(ctx context.Context, id uuid.UUID, publishedAt time.Time) error {
 	query, args, err := sq.Update("outbox_events").
-		Set("published_at", publishedAt).
+		Set(publishedAtColumn, publishedAt).
 		Set("last_error", nil).
 		Where(sq.Eq{
-			"id":           id,
-			"published_at": nil,
+			"id":              id,
+			publishedAtColumn: nil,
 		}).
 		PlaceholderFormat(sq.Dollar).
 		ToSql()
@@ -41,8 +41,8 @@ func (r *Repository) MarkFailed(
 		Set("next_attempt_at", nextAttemptAt).
 		Set("last_error", reason).
 		Where(sq.Eq{
-			"id":           id,
-			"published_at": nil,
+			"id":              id,
+			publishedAtColumn: nil,
 		}).
 		PlaceholderFormat(sq.Dollar).
 		ToSql()

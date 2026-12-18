@@ -9,6 +9,8 @@ import (
 	"github.com/exf1kzz/go-labs-avito/internal/model"
 )
 
+const publishedAtColumn = "published_at"
+
 type Repository struct {
 	txManager transactionManager
 }
