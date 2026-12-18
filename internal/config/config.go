@@ -43,6 +43,7 @@ type Config struct {
 	Push            PushConfig
 	Positions       PositionsConfig
 	Broker          BrokerConfig
+	Outbox          OutboxConfig
 	LogLevel        string
 	ShutdownTimeout time.Duration
 }
@@ -147,6 +148,11 @@ func Load() (Config, error) {
 	}
 
 	config.Broker, err = loadBrokerConfig()
+	if err != nil {
+		return Config{}, err
+	}
+
+	config.Outbox, err = loadOutboxConfig()
 	if err != nil {
 		return Config{}, err
 	}

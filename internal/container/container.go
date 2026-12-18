@@ -46,6 +46,7 @@ import (
 	getuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/get"
 	positioncreateuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/position/create"
 	positionlistuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/position/list"
+	outboxworker "github.com/exf1kzz/go-labs-avito/internal/worker/outbox"
 	"github.com/exf1kzz/go-labs-avito/internal/worker/positions"
 )
 
@@ -66,6 +67,9 @@ type Container struct {
 	consumerClient *kgo.Client
 	consumerCancel context.CancelFunc
 	consumerDone   chan struct{}
+	outboxCancel   context.CancelFunc
+	outboxDone     chan struct{}
+	outboxTicker   outboxworker.Ticker
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
@@ -475,6 +479,18 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		return nil, errors.Join(err, app.Close(cleanupCtx))
 	}
 
+	if err := app.startOutbox(ctx, cfg, producer, txManager, brokerBackoff); err != nil {
+		grpcServer.Stop()
+
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(err, app.Close(cleanupCtx))
+	}
+
 	initialized = true
 	return app, nil
 }
@@ -483,6 +499,14 @@ func (c *Container) Close(ctx context.Context) error {
 	c.Logger.Info("stopping positions scanner")
 	c.scannerCancel()
 	c.scannerTicker.Stop()
+
+	c.StopConsumer()
+
+	if err := c.stopOutbox(ctx); err != nil {
+		c.positionPool.Close()
+		c.positionPool.Abort()
+		return err
+	}
 
 	if err := c.stopConsumer(ctx); err != nil {
 		c.positionPool.Close()

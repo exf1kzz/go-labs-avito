@@ -95,7 +95,7 @@ linters:
       - legacy
       - std-error-handling
     rules:
-      - path: 'internal/infra/retry/retry\.go$'
+      - path: 'internal/(infra/retry/retry|worker/outbox/worker)\.go$'
         linters:
           - gosec
         text: 'G404'
