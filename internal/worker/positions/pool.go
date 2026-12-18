@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -25,11 +26,11 @@ const (
 )
 
 type PoolConfig struct {
-	Workers        int
-	QueueSize      int
-	StaleAfter     time.Duration
-	QueryTimeout   time.Duration
-	RequestTimeout time.Duration
+	Workers      int
+	QueueSize    int
+	StaleAfter   time.Duration
+	QueryTimeout time.Duration
+	TaskTimeout  time.Duration
 }
 
 type job struct {
@@ -87,8 +88,8 @@ func NewPool(
 		return nil, fmt.Errorf("position query timeout must be positive")
 	}
 
-	if cfg.RequestTimeout <= 0 {
-		return nil, fmt.Errorf("position request timeout must be positive")
+	if cfg.TaskTimeout <= 0 {
+		return nil, fmt.Errorf("position task timeout must be positive")
 	}
 
 	if now == nil {
@@ -252,7 +253,7 @@ func (p *Pool) runWorker() {
 		p.mu.Unlock()
 
 		if shouldProcess {
-			result := p.process(jobCtx, j)
+			result := p.processSafely(jobCtx, j)
 			if result != "" {
 				p.recordResult(jobCtx, result, time.Since(started))
 			}
@@ -293,10 +294,32 @@ func (p *Pool) cancelResult(j *job) string {
 	return ""
 }
 
-const cancelled = "cancelled"
+const (
+	cancelled = "cancelled"
+	Error     = "error"
+)
+
+func (p *Pool) processSafely(ctx context.Context, j *job) (result string) {
+	defer func() {
+		if value := recover(); value != nil {
+			p.logger.ErrorContext(ctx, "position worker panic recovered",
+				"trip_id", j.id.String(),
+				"panic", fmt.Sprint(value),
+				"stack", string(debug.Stack()),
+			)
+
+			result = Error
+		}
+	}()
+
+	return p.process(ctx, j)
+}
 
 func (p *Pool) process(ctx context.Context, j *job) string {
-	queryCtx, cancel := context.WithTimeout(ctx, p.cfg.QueryTimeout)
+	taskCtx, cancelTask := context.WithTimeout(ctx, p.cfg.TaskTimeout)
+	defer cancelTask()
+
+	queryCtx, cancel := context.WithTimeout(taskCtx, p.cfg.QueryTimeout)
 	trip, err := p.repository.GetByID(queryCtx, j.id)
 	cancel()
 
@@ -310,9 +333,9 @@ func (p *Pool) process(ctx context.Context, j *job) string {
 
 		p.logger.Error("load trip for position request",
 			"trip_id", j.id,
-			"error", err,
+			Error, err,
 		)
-		return "error"
+		return Error
 	}
 
 	if trip.Status != domaintrip.ActiveStatus {
@@ -331,9 +354,7 @@ func (p *Pool) process(ctx context.Context, j *job) string {
 		return p.cancelResult(j)
 	}
 
-	pushCtx, cancel := context.WithTimeout(ctx, p.cfg.RequestTimeout)
-	err = p.push.RequestPosition(pushCtx, trip.DriverID, trip.ID)
-	cancel()
+	err = p.push.RequestPosition(taskCtx, trip.DriverID, trip.ID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return p.cancelResult(j)

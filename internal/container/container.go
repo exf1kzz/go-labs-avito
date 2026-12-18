@@ -35,14 +35,18 @@ import (
 	kafkainfra "github.com/exf1kzz/go-labs-avito/internal/infra/kafka"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/postgres/transaction"
+	"github.com/exf1kzz/go-labs-avito/internal/infra/ratelimit"
+	"github.com/exf1kzz/go-labs-avito/internal/infra/retry"
 	"github.com/exf1kzz/go-labs-avito/internal/infra/telemetry"
 	triptelemetry "github.com/exf1kzz/go-labs-avito/internal/infra/telemetry/trip"
+	outboxrepo "github.com/exf1kzz/go-labs-avito/internal/repository/outbox"
 	triprepo "github.com/exf1kzz/go-labs-avito/internal/repository/trip"
 	createuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/create"
 	finishuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/finish"
 	getuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/get"
 	positioncreateuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/position/create"
 	positionlistuc "github.com/exf1kzz/go-labs-avito/internal/usecase/trip/position/list"
+	outboxworker "github.com/exf1kzz/go-labs-avito/internal/worker/outbox"
 	"github.com/exf1kzz/go-labs-avito/internal/worker/positions"
 )
 
@@ -63,9 +67,45 @@ type Container struct {
 	consumerClient *kgo.Client
 	consumerCancel context.CancelFunc
 	consumerDone   chan struct{}
+	outboxCancel   context.CancelFunc
+	outboxDone     chan struct{}
+	outboxTicker   outboxworker.Ticker
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
+	pushBackoff, err := retry.NewBackoff(cfg.Push.Backoff)
+	if err != nil {
+		return nil, fmt.Errorf("create push backoff: %w", err)
+	}
+
+	pushRetrier, err := retry.New(cfg.Push.MaxAttempts, pushBackoff, pushgateway.ClassifyError)
+	if err != nil {
+		return nil, fmt.Errorf("create push retrier: %w", err)
+	}
+
+	pushLimiter, err := ratelimit.New(
+		cfg.Push.RateLimitRPS,
+		cfg.Push.RateLimitBurst,
+		time.Now,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create push rate limiter: %w", err)
+	}
+
+	brokerBackoff, err := retry.NewBackoff(cfg.Broker.Backoff)
+	if err != nil {
+		return nil, fmt.Errorf("create broker backoff: %w", err)
+	}
+
+	brokerRetrier, err := retry.New(
+		cfg.Broker.MaxAttempts,
+		brokerBackoff,
+		kafkainfra.ClassifyPublishError,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create broker retrier: %w", err)
+	}
+
 	logger := telemetry.NewLogger(cfg.LogLevel)
 
 	tracerProvider, err := telemetry.NewTracerProvider(ctx)
@@ -80,6 +120,21 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 		return nil, errors.Join(
 			fmt.Errorf("create meter provider: %w", err),
+			tracerProvider.Shutdown(cleanupCtx),
+		)
+	}
+
+	rateLimitDecisions, err := meterProvider.Meter("trip-service/push").Int64Counter("tripgo.ratelimit.decisions")
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(
+			fmt.Errorf("create rate limit decisions counter: %w", err),
+			meterProvider.Shutdown(cleanupCtx),
 			tracerProvider.Shutdown(cleanupCtx),
 		)
 	}
@@ -196,19 +251,11 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	pushGateway := pushgateway.NewGRPC(
 		pushv1.NewPushServiceClient(pushConn),
 		cfg.Push.RequestTimeout,
+		cfg.Push.TaskTimeout,
+		pushRetrier,
+		pushLimiter,
+		rateLimitDecisions,
 	)
-
-	eventsPublished, err := tripMeter.Int64Counter("tripgo.events.published")
-	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-		defer cancel()
-
-		return nil, errors.Join(
-			fmt.Errorf("create events published counter: %w", err),
-			meterProvider.Shutdown(cleanupCtx),
-			tracerProvider.Shutdown(cleanupCtx),
-		)
-	}
 
 	publishDuration, err := meterProvider.Meter("trip-service/kafka").
 		Float64Histogram("messaging.publish.duration", metric.WithUnit("s"))
@@ -244,18 +291,17 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		}
 	}()
 
-	producer := kafkainfra.NewProducer(
+	baseProducer := kafkainfra.NewProducer(
 		kafkaClient,
 		cfg.Broker.RequestTimeout,
 		tracerProvider.Tracer("trip-service/kafka"),
 		publishDuration,
 	)
 
-	eventPublisher := tripevents.New(
-		producer,
-		cfg.Broker.EventsTopic,
-		eventsPublished,
-		time.Now,
+	producer := kafkainfra.NewRetryingProducer(
+		baseProducer,
+		brokerRetrier,
+		cfg.Broker.PublishTimeout,
 	)
 
 	pool, err := postgres.NewPool(ctx, cfg.Database, tracerProvider, meterProvider)
@@ -273,15 +319,20 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	txManager := transaction.NewTransactionManager(pool)
 	tripRepository := triprepo.NewTripRepository(txManager)
 
+	eventRecorder := tripevents.NewOutboxWriter(
+		outboxrepo.New(txManager),
+		time.Now,
+	)
+
 	positionPool, err := positions.NewPool(
 		tripRepository,
 		pushGateway,
 		positions.PoolConfig{
-			Workers:        cfg.Positions.Workers,
-			QueueSize:      cfg.Positions.QueueSize,
-			StaleAfter:     cfg.Positions.StaleAfter,
-			QueryTimeout:   cfg.Database.QueryTimeout,
-			RequestTimeout: cfg.Push.RequestTimeout,
+			Workers:      cfg.Positions.Workers,
+			QueueSize:    cfg.Positions.QueueSize,
+			StaleAfter:   cfg.Positions.StaleAfter,
+			QueryTimeout: cfg.Database.QueryTimeout,
+			TaskTimeout:  cfg.Push.TaskTimeout,
 		},
 		time.Now,
 		logger,
@@ -313,11 +364,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	getTrip := getuc.New(tripRepository)
 
 	finishTrip := triptelemetry.NewObservedFinishTrip(
-		finishuc.WithPublishing(
-			finishuc.New(tripRepository, txManager),
-			eventPublisher,
-			logger,
-		),
+		finishuc.New(tripRepository, txManager, eventRecorder),
 		tripsCompleted,
 		logger,
 	)
@@ -432,6 +479,18 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		return nil, errors.Join(err, app.Close(cleanupCtx))
 	}
 
+	if err := app.startOutbox(ctx, cfg, producer, txManager, brokerBackoff); err != nil {
+		grpcServer.Stop()
+
+		cleanupCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			cfg.ShutdownTimeout,
+		)
+		defer cancel()
+
+		return nil, errors.Join(err, app.Close(cleanupCtx))
+	}
+
 	initialized = true
 	return app, nil
 }
@@ -440,6 +499,14 @@ func (c *Container) Close(ctx context.Context) error {
 	c.Logger.Info("stopping positions scanner")
 	c.scannerCancel()
 	c.scannerTicker.Stop()
+
+	c.StopConsumer()
+
+	if err := c.stopOutbox(ctx); err != nil {
+		c.positionPool.Close()
+		c.positionPool.Abort()
+		return err
+	}
 
 	if err := c.stopConsumer(ctx); err != nil {
 		c.positionPool.Close()

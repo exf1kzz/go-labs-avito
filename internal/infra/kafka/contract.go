@@ -26,3 +26,7 @@ type messageHandler interface {
 type lagClient interface {
 	Lag(ctx context.Context, groups ...string) (kadm.DescribedGroupLags, error)
 }
+
+type recordPublisher interface {
+	Publish(context.Context, *kgo.Record) error
+}

@@ -216,3 +216,41 @@ func (mr *MocklagClientMockRecorder) Lag(ctx any, groups ...any) *gomock.Call {
 	varargs := append([]any{ctx}, groups...)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lag", reflect.TypeOf((*MocklagClient)(nil).Lag), varargs...)
 }
+
+// MockrecordPublisher is a mock of recordPublisher interface.
+type MockrecordPublisher struct {
+	ctrl     *gomock.Controller
+	recorder *MockrecordPublisherMockRecorder
+	isgomock struct{}
+}
+
+// MockrecordPublisherMockRecorder is the mock recorder for MockrecordPublisher.
+type MockrecordPublisherMockRecorder struct {
+	mock *MockrecordPublisher
+}
+
+// NewMockrecordPublisher creates a new mock instance.
+func NewMockrecordPublisher(ctrl *gomock.Controller) *MockrecordPublisher {
+	mock := &MockrecordPublisher{ctrl: ctrl}
+	mock.recorder = &MockrecordPublisherMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockrecordPublisher) EXPECT() *MockrecordPublisherMockRecorder {
+	return m.recorder
+}
+
+// Publish mocks base method.
+func (m *MockrecordPublisher) Publish(arg0 context.Context, arg1 *kgo.Record) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Publish", arg0, arg1)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Publish indicates an expected call of Publish.
+func (mr *MockrecordPublisherMockRecorder) Publish(arg0, arg1 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Publish", reflect.TypeOf((*MockrecordPublisher)(nil).Publish), arg0, arg1)
+}

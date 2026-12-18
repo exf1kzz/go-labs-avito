@@ -3,11 +3,14 @@ package push_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -15,6 +18,8 @@ import (
 
 	"github.com/exf1kzz/go-labs-avito/internal/gateway/push"
 	pushv1 "github.com/exf1kzz/go-labs-avito/internal/generated/push/v1"
+	"github.com/exf1kzz/go-labs-avito/internal/infra/ratelimit"
+	"github.com/exf1kzz/go-labs-avito/internal/infra/retry"
 )
 
 func TestGRPCRequestPosition(t *testing.T) {
@@ -41,7 +46,7 @@ func TestGRPCRequestPosition(t *testing.T) {
 			return &pushv1.SendPushResponse{}, nil
 		})
 
-	gateway := push.NewGRPC(client, time.Second)
+	gateway := newPushGateway(t, client, 1, 100)
 
 	require.NoError(t, gateway.RequestPosition(
 		context.Background(),
@@ -62,11 +67,102 @@ func TestGRPCRequestPositionErrors(t *testing.T) {
 				SendPush(gomock.Any(), gomock.Any()).
 				Return(nil, status.Error(code, "push request failed"))
 
-			gateway := push.NewGRPC(client, time.Second)
+			gateway := newPushGateway(t, client, 1, 100)
 
 			err := gateway.RequestPosition(t.Context(), uuid.New(), uuid.New())
 
 			assert.Equal(t, code, status.Code(err))
 		})
 	}
+}
+
+func TestGRPCRequestPositionRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := NewMockpushClient(gomock.NewController(t))
+
+		temporaryErr := status.Error(codes.Unavailable, "unavailable")
+
+		gomock.InOrder(
+			client.EXPECT().SendPush(gomock.Any(), gomock.Any()).Return(nil, temporaryErr),
+			client.EXPECT().SendPush(gomock.Any(), gomock.Any()).Return(nil, temporaryErr),
+			client.EXPECT().SendPush(gomock.Any(), gomock.Any()).Return(&pushv1.SendPushResponse{}, nil),
+		)
+
+		gateway := newPushGateway(t, client, 3, 100)
+
+		started := time.Now()
+
+		err := gateway.RequestPosition(
+			t.Context(),
+			uuid.New(),
+			uuid.New(),
+		)
+
+		require.NoError(t, err)
+		assert.Equal(t, 300*time.Millisecond, time.Since(started))
+	})
+}
+
+func TestGRPCRequestPositionRateLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := NewMockpushClient(gomock.NewController(t))
+
+		client.EXPECT().SendPush(gomock.Any(), gomock.Any()).
+			Return(nil, status.Error(codes.Unavailable, "unavailable"))
+
+		gateway := newPushGateway(t, client, 3, 1)
+
+		err := gateway.RequestPosition(
+			t.Context(),
+			uuid.New(),
+			uuid.New(),
+		)
+
+		require.ErrorIs(t, err, push.ErrRateLimited)
+	})
+}
+
+func newPushRetrier(t *testing.T, attempts int) *retry.Retrier {
+	t.Helper()
+
+	backoff, err := retry.NewBackoff(retry.BackoffConfig{
+		Initial:    100 * time.Millisecond,
+		Max:        time.Second,
+		Multiplier: 2,
+		Jitter:     0,
+	})
+	require.NoError(t, err)
+
+	retrier, err := retry.New(attempts, backoff, push.ClassifyError)
+	require.NoError(t, err)
+
+	return retrier
+}
+
+func newPushGateway(
+	t *testing.T,
+	client *MockpushClient,
+	attempts int,
+	burst int,
+) *push.GRPCGateway {
+	t.Helper()
+
+	limiter, err := ratelimit.New(1, burst, time.Now)
+	require.NoError(t, err)
+
+	decisions, err := metricnoop.NewMeterProvider().Meter("test").Int64Counter("tripgo.ratelimit.decisions")
+	require.NoError(t, err)
+
+	return push.NewGRPC(
+		client,
+		time.Second,
+		3*time.Second,
+		newPushRetrier(t, attempts),
+		limiter,
+		decisions,
+	)
+}
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,11 +20,11 @@ import (
 
 func testPoolConfig() positions.PoolConfig {
 	return positions.PoolConfig{
-		Workers:        1,
-		QueueSize:      1,
-		StaleAfter:     time.Minute,
-		QueryTimeout:   5 * time.Second,
-		RequestTimeout: 5 * time.Second,
+		Workers:      1,
+		QueueSize:    1,
+		StaleAfter:   time.Minute,
+		QueryTimeout: 5 * time.Second,
+		TaskTimeout:  5 * time.Second,
 	}
 }
 
@@ -186,4 +187,66 @@ func TestPoolCancelQueuedJob(t *testing.T) {
 	pool.Close()
 	unblock()
 	pool.Wait()
+}
+
+func TestPoolTaskDeadlineIncludesDatabaseTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		repo := NewMocktripReader(ctrl)
+		push := NewMockpushSender(ctrl)
+
+		now := time.Now()
+		id, driverID := uuid.New(), uuid.New()
+
+		repo.EXPECT().
+			GetByID(gomock.Any(), id).
+			DoAndReturn(func(context.Context, uuid.UUID) (domaintrip.Trip, error) {
+				timer := time.NewTimer(2 * time.Second)
+				defer timer.Stop()
+				<-timer.C
+
+				return domaintrip.Trip{
+					ID:        id,
+					DriverID:  driverID,
+					Status:    domaintrip.ActiveStatus,
+					StartedAt: now.Add(-2 * time.Minute),
+				}, nil
+			})
+
+		push.EXPECT().
+			RequestPosition(gomock.Any(), driverID, id).
+			DoAndReturn(func(ctx context.Context, _, _ uuid.UUID) error {
+				<-ctx.Done()
+				return ctx.Err()
+			})
+
+		cfg := testPoolConfig()
+		cfg.TaskTimeout = 3 * time.Second
+
+		pool, err := positions.NewPool(
+			repo,
+			push,
+			cfg,
+			func() time.Time { return now },
+			testLogger(),
+			metricnoop.NewMeterProvider().Meter("test"),
+			tracenoop.NewTracerProvider().Tracer("test"),
+		)
+		require.NoError(t, err)
+
+		t.Cleanup(func() {
+			pool.Abort()
+			pool.Close()
+			pool.Wait()
+		})
+
+		started := time.Now()
+
+		require.Equal(t, positions.SubmitQueued, pool.TrySubmit(t.Context(), id))
+
+		pool.Close()
+		pool.Wait()
+
+		assert.Equal(t, 3*time.Second, time.Since(started))
+	})
 }

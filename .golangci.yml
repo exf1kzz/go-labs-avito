@@ -94,6 +94,11 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    rules:
+      - path: 'internal/(infra/retry/retry|worker/outbox/worker)\.go$'
+        linters:
+          - gosec
+        text: 'G404'
     paths:
       - third_party$
       - builtin$
